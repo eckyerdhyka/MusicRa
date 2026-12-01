@@ -24,8 +24,11 @@ void main() {
 
   const a = Song(id: 'aaaaaaaaaaa', title: 'Lagu A', artist: 'X', durationSec: 200);
   const b = Song(id: 'bbbbbbbbbbb', title: 'Lagu B', artist: 'X', durationSec: 200);
+  const c = Song(id: 'ccccccccccc', title: 'Lagu C', artist: 'X', durationSec: 200);
 
   Future<void> settle([int ms = 150]) => Future<void>.delayed(Duration(milliseconds: ms));
+
+  late List<String> messages;
 
   setUp(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -35,9 +38,74 @@ void main() {
     yt = _FakeYouTube();
     handler = MusicRaAudioHandler(yt, _FakeLibrary())
       ..autoplay = false
-      ..retryDelay = const Duration(milliseconds: 20);
-    await handler.playSongs([a, b]);
+      ..retryDelay = const Duration(milliseconds: 5);
+    messages = [];
+    handler.messages.listen(messages.add);
+    await handler.playSongs([a, b, c]);
     await settle();
+  });
+
+  test('buffers the whole song ahead, so the network is not needed mid-song', () {
+    // Stream URLs are tied to the phone's IP. On mobile data in a moving car
+    // the IP changes, and with just_audio's default 50 s buffer the next read
+    // of the song was refused and playback stopped.
+    final load = platform.initRequest!.audioLoadConfiguration!.androidLoadControl!;
+    expect(load.minBufferDuration, greaterThanOrEqualTo(const Duration(minutes: 10)));
+    expect(load.maxBufferDuration, greaterThanOrEqualTo(load.minBufferDuration));
+    expect(load.prioritizeTimeOverSizeThresholds, isTrue);
+    expect(load.backBufferDuration, greaterThanOrEqualTo(const Duration(minutes: 10)));
+  });
+
+  test('waits out a longer outage and carries on by itself', () async {
+    yt.online = false;
+    platform.player.dieAt(const Duration(seconds: 42));
+    await settle(250);
+
+    // Still trying, well past a handful of quick attempts.
+    expect(yt.failedResolves, greaterThan(3));
+    expect(handler.playbackState.value.processingState, AudioProcessingState.loading);
+    expect(messages.where((m) => m.contains('Ketuk putar')), isEmpty);
+
+    yt.online = true;
+    await settle(400);
+    expect(handler.currentIndex, 0);
+    expect(platform.player.loads.last.songId, a.id);
+    expect(platform.player.loads.last.position, const Duration(seconds: 42));
+    expect(handler.playbackState.value.playing, isTrue);
+  });
+
+  test('a stale URL for the next song is refreshed instead of skipping the song', () async {
+    // Prefetched before the IP changed: the old URL is now refused.
+    yt.stale.add(b.id);
+    await handler.skipToNext();
+    await settle();
+
+    expect(handler.currentIndex, 1);
+    expect(platform.player.loads.last.songId, b.id);
+    expect(messages, isEmpty);
+  });
+
+  test('a song that cannot start while offline is retried, not skipped', () async {
+    yt.online = false;
+    unawaited(handler.skipToNext());
+    await settle(100);
+    expect(handler.currentIndex, 1);
+
+    yt.online = true;
+    await settle(400);
+    expect(handler.currentIndex, 1);
+    expect(platform.player.loads.last.songId, b.id);
+    expect(handler.playbackState.value.playing, isTrue);
+    expect(messages.where((m) => m.contains('Tidak bisa memutar')), isEmpty);
+  });
+
+  test('a song YouTube refuses to play is still skipped', () async {
+    yt.unplayable.add(b.id);
+    await handler.skipToNext();
+    await settle();
+
+    expect(handler.currentIndex, 2);
+    expect(platform.player.loads.last.songId, c.id);
   });
 
   test('resumes the same song from where the stream died', () async {
@@ -54,12 +122,9 @@ void main() {
   });
 
   test('when resuming keeps failing it pauses, and play starts the song again', () async {
-    final messages = <String>[];
-    handler.messages.listen(messages.add);
-
     yt.online = false;
     platform.player.dieAt(const Duration(seconds: 42));
-    await settle(600);
+    await settle(1500);
 
     // Gave up without skipping through the queue, on a play button.
     expect(handler.currentIndex, 0);
@@ -99,15 +164,28 @@ void main() {
 
 class _FakeYouTube implements YouTubeRepository {
   bool online = true;
+  int failedResolves = 0;
+
+  /// Songs whose cached URL no longer works (handed out until refreshed).
+  final stale = <String>{};
+
+  /// Songs YouTube itself refuses to play.
+  final unplayable = <String>{};
 
   @override
   final StreamResolver streams = StreamResolver(InnerTube());
 
   @override
   Future<AudioStream> stream(String videoId, {bool forceRefresh = false}) async {
-    if (!online) throw StreamUnavailableException(videoId, 'offline');
+    if (unplayable.contains(videoId)) throw StreamUnavailableException(videoId, 'Video tidak tersedia');
+    if (!online) {
+      failedResolves++;
+      throw StreamUnavailableException(videoId, 'offline', retryable: true);
+    }
+    final isStale = stale.contains(videoId) && !forceRefresh;
+    if (forceRefresh) stale.remove(videoId);
     return AudioStream(
-      url: 'https://example.com/$videoId.m4a',
+      url: 'https://example.com/$videoId.m4a${isStale ? '?stale=1' : ''}',
       mimeType: 'audio/mp4',
       bitrate: 128000,
       userAgent: 'test',
@@ -138,9 +216,13 @@ class _FakeLibrary implements LibraryRepository {
 
 class _FakePlatform extends JustAudioPlatform {
   late _FakePlayer player;
+  InitRequest? initRequest;
 
   @override
-  Future<AudioPlayerPlatform> init(InitRequest request) async => player = _FakePlayer(request.id);
+  Future<AudioPlayerPlatform> init(InitRequest request) async {
+    initRequest = request;
+    return player = _FakePlayer(request.id);
+  }
 
   @override
   Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async =>
@@ -192,6 +274,8 @@ class _FakePlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     final uri = (request.audioSourceMessage as UriAudioSourceMessage).uri;
+    // An URL issued for the phone's previous IP address.
+    if (uri.contains('stale=1')) throw PlatformException(code: '403', message: 'Response code: 403');
     loads.add((
       songId: Uri.parse(uri).pathSegments.last.split('.').first,
       position: request.initialPosition ?? Duration.zero,

@@ -1,10 +1,13 @@
 // Syncing an imported playlist from the playlist page's ⋮ menu.
 import 'dart:async';
 
+import 'package:audio_service/audio_service.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:musicra/data/library_repository.dart';
+import 'package:musicra/data/sync_order.dart';
 import 'package:musicra/download/download_manager.dart';
 import 'package:musicra/providers.dart';
 import 'package:musicra/ui/screens/collection_screen.dart';
@@ -30,6 +33,8 @@ void main() {
         youtubeProvider.overrideWithValue(yt),
         downloadsProvider.overrideWith((_) => DownloadManager(yt, lib)),
         mediaItemProvider.overrideWith((_) => Stream.value(null)),
+        playSourceKeyProvider.overrideWith((_) => Stream.value(null)),
+        playbackStateProvider.overrideWith((_) => Stream.value(PlaybackState())),
       ],
       child: MaterialApp(
         home: Builder(
@@ -77,8 +82,20 @@ void main() {
 
     await pumpFrames(tester);
     expect(lib.songs, [_a, _b, _c]);
-    expect(find.text('2 lagu baru ditambahkan di akhir playlist'), findsOneWidget);
+    expect(find.text('2 lagu baru dari YouTube ditambahkan'), findsOneWidget);
     expect(find.text('Playlist • 3 lagu'), findsOneWidget);
+  });
+
+  testWidgets('songs YouTube added at the top show at the top', (tester) async {
+    await pumpPage(tester);
+    await tapSync(tester);
+    yt.reply([_c, _b, _a]); // a playlist that puts new songs first
+    await pumpFrames(tester);
+
+    expect(lib.songs, [_c, _b, _a]);
+    double yOf(String title) => tester.getTopLeft(find.text(title, skipOffstage: false)).dy;
+    expect(yOf('Lagu C'), lessThan(yOf('Lagu B')));
+    expect(yOf('Lagu B'), lessThan(yOf('Lagu A')));
   });
 
   testWidgets('says when there is nothing new', (tester) async {
@@ -101,7 +118,7 @@ void main() {
     yt.reply([_a, _b]);
     await pumpFrames(tester);
     expect(lib.songs, [_a, _b]);
-    expect(find.text('1 lagu baru ditambahkan di akhir playlist'), findsOneWidget);
+    expect(find.text('1 lagu baru dari YouTube ditambahkan'), findsOneWidget);
   });
 
   testWidgets('shows an error instead of "up to date" when YouTube fails', (tester) async {
@@ -146,12 +163,16 @@ class _FakeLibrary extends ChangeNotifier implements LibraryRepository {
   @override
   Future<List<Song>> playlistSongs(int id) async => List.of(songs);
 
+  /// Same ordering as the real one (shared code), in memory.
   @override
-  Future<int> addToPlaylist(int playlistId, List<Song> add) async {
-    final fresh = add.where((s) => !songs.contains(s)).toList();
-    songs.addAll(fresh);
+  Future<int> syncPlaylist(int playlistId, List<Song> remote) async {
+    final byId = {for (final s in [...songs, ...remote]) s.id: s};
+    final merged = mergeSyncOrder([for (final s in songs) s.id], [for (final s in remote) s.id]);
+    songs
+      ..clear()
+      ..addAll(merged.order.map((id) => byId[id]!));
     notifyListeners();
-    return fresh.length;
+    return merged.added;
   }
 
   @override

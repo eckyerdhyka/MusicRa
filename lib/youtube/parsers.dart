@@ -467,13 +467,35 @@ String? parseLyricsBrowseId(Json json) {
 }
 
 /// Lyrics text and its credit ("Sumber: LyricFind") from the lyrics browse page.
-({String text, String? source})? parseLyrics(Json json) {
+YouTubeLyrics? parseLyrics(Json json) {
   final shelf = findFirst(json, 'musicDescriptionShelfRenderer');
   final text = runsText(dig(shelf, ['description']));
   if (text.trim().isEmpty) return null;
-  final footer = runsText(dig(shelf, ['footer'])).trim();
-  final source = footer.replaceFirst(RegExp(r'^(Sumber|Source)\s*:\s*', caseSensitive: false), '');
-  return (text: text, source: source.isEmpty ? null : source);
+  return YouTubeLyrics(text: text, source: _lyricsCredit(runsText(dig(shelf, ['footer']))));
+}
+
+/// Timed lyrics from the lyrics browse page as the Android Music app gets it
+/// (`timedLyricsModel`): each line with its start time.
+YouTubeLyrics? parseTimedLyrics(Json json) {
+  final data = dig(findFirst(json, 'timedLyricsModel'), ['lyricsData']);
+  final raw = (dig(data, ['timedLyricsData']) as List?) ?? const [];
+  final timed = <(int, String)>[];
+  for (final l in raw) {
+    final ms = int.tryParse('${dig(l, ['cueRange', 'startTimeMilliseconds']) ?? ''}');
+    final text = digStr(l, ['lyricLine']);
+    if (ms != null && text != null) timed.add((ms, text));
+  }
+  if (timed.isEmpty) return null;
+  return YouTubeLyrics(
+    text: timed.map((t) => t.$2).where((t) => t.trim() != '♪').join('\n'),
+    source: _lyricsCredit(digStr(data, ['sourceMessage']) ?? ''),
+    timed: timed,
+  );
+}
+
+String? _lyricsCredit(String footer) {
+  final s = footer.trim().replaceFirst(RegExp(r'^(Sumber|Source)\s*:\s*', caseSensitive: false), '');
+  return s.isEmpty ? null : s;
 }
 
 List<String> parseSuggestions(Json json) {

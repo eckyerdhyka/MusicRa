@@ -184,11 +184,18 @@ class YouTubeRepository {
     return res.songs.where((s) => s.id != videoId).toList();
   }
 
-  /// Unsynced lyrics YouTube Music shows in its "Lirik" tab; null when the
-  /// song has none.
-  Future<({String text, String? source})?> lyrics(String videoId) async {
+  /// Lyrics from YouTube Music's "Lirik" tab, timed when the Android Music
+  /// client gets them that way; null when the song has none.
+  Future<YouTubeLyrics?> lyrics(String videoId) async {
     final browseId = parseLyricsBrowseId(await _tube.next(videoId: videoId));
     if (browseId == null) return null;
+    try {
+      final timed = parseTimedLyrics(
+          await _tube.post('browse', {'browseId': browseId}, client: YtClient.androidMusic));
+      if (timed != null) return timed;
+    } catch (_) {
+      // The web page below still has the words.
+    }
     return parseLyrics(await _tube.browse(browseId: browseId));
   }
 

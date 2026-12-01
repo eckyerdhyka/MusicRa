@@ -22,7 +22,8 @@ android {
 
     defaultConfig {
         applicationId = "com.musicra.app"
-        minSdk = 23
+        // 24: required by whisper_kit (on-device speech recognition for lyrics).
+        minSdk = 24
         targetSdk = 34
         versionCode = flutter.versionCode
         versionName = flutter.versionName

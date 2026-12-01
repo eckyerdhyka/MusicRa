@@ -28,7 +28,35 @@ class Lyrics {
     required this.synced,
     required this.source,
     this.instrumental = false,
+    this.estimated = false,
+    this.fromAudio = false,
+    this.fromUser = false,
   });
+
+  /// Source name of lyrics the user pasted or synced themselves.
+  static const userSource = 'Lirik kamu';
+
+  /// Lyrics the user pasted: LRC (`[mm:ss.xx] …`) is used as it is; plain
+  /// text gets an estimated timing over a song of [length] (left unsynced
+  /// when the length is unknown).
+  factory Lyrics.fromUserText(String text, {Duration? length}) {
+    if (looksLikeLrc(text)) {
+      return Lyrics(lines: parseLrc(text), synced: true, source: userSource, fromUser: true);
+    }
+    final plain = Lyrics(
+      lines: [for (final l in cleanPastedLyrics(text)) LyricLine(Duration.zero, l)],
+      synced: false,
+      source: userSource,
+    );
+    final timed = length == null ? plain : Lyrics.estimated(plain, length);
+    return Lyrics(
+      lines: timed.lines,
+      synced: timed.synced,
+      source: userSource,
+      estimated: timed.estimated,
+      fromUser: true,
+    );
+  }
 
   /// Plain text, one line per row.
   factory Lyrics.plain(String text, {required String source}) => Lyrics(
@@ -38,6 +66,29 @@ class Lyrics {
         synced: false,
         source: source,
       );
+
+  /// Gives unsynced lyrics a best-guess timing over a song of [duration] so
+  /// they still scroll along: lines share the time between a short intro and
+  /// outro in proportion to their length. Returns [plain] when that cannot
+  /// work (unknown or too short a song).
+  factory Lyrics.estimated(Lyrics plain, Duration duration) {
+    final rows = plain.lines.where((l) => !l.isGap).toList();
+    final total = duration.inMilliseconds;
+    if (plain.synced || rows.isEmpty || total <= 0) return plain;
+    final start = (total * 0.07).clamp(5000, 20000).round();
+    final end = total - (total * 0.06).clamp(3000, 15000).round();
+    final span = end - start;
+    if (span < rows.length * 800) return plain;
+    final weights = [for (final r in rows) r.text.length + 8];
+    final sum = weights.fold<int>(0, (a, w) => a + w);
+    var acc = 0;
+    final lines = <LyricLine>[];
+    for (var i = 0; i < rows.length; i++) {
+      lines.add(LyricLine(Duration(milliseconds: start + span * acc ~/ sum), rows[i].text));
+      acc += weights[i];
+    }
+    return Lyrics(lines: lines, synced: true, source: plain.source, estimated: true);
+  }
 
   final List<LyricLine> lines;
 
@@ -49,6 +100,16 @@ class Lyrics {
 
   /// The track has no vocals.
   final bool instrumental;
+
+  /// The line times are a guess ([Lyrics.estimated]), not real sync.
+  final bool estimated;
+
+  /// Made on the phone by speech recognition from the song itself: timed,
+  /// but words can be wrong.
+  final bool fromAudio;
+
+  /// Pasted or synced by the user ([userSource]).
+  final bool fromUser;
 
   /// Index of the line being sung at [position], or -1 before the first one.
   int lineAt(Duration position) {
@@ -69,6 +130,9 @@ class Lyrics {
         'synced': synced,
         'source': source,
         'instrumental': instrumental,
+        'estimated': estimated,
+        'fromAudio': fromAudio,
+        'fromUser': fromUser,
         'lines': [for (final l in lines) [l.time.inMilliseconds, l.text]],
       };
 
@@ -76,6 +140,9 @@ class Lyrics {
         synced: json['synced'] == true,
         source: (json['source'] as String?) ?? '',
         instrumental: json['instrumental'] == true,
+        estimated: json['estimated'] == true,
+        fromAudio: json['fromAudio'] == true,
+        fromUser: json['fromUser'] == true,
         lines: [
           for (final l in (json['lines'] as List?) ?? const [])
             if (l is List && l.length == 2)
@@ -125,8 +192,217 @@ List<LyricLine> parseLrc(String lrc) {
       all.add(LyricLine(t, text));
     }
   }
-  all.sort((a, b) => a.time.compareTo(b.time));
+  return _tidy(all);
+}
 
+/// Lines from YouTube Music's timed lyrics: (start in ms, text) pairs, with
+/// "♪" marking instrumental parts.
+List<LyricLine> fromTimedLines(List<(int, String)> timed) => _tidy([
+      for (final (ms, text) in timed) LyricLine(Duration(milliseconds: ms), text.trim() == '♪' ? '' : text.trim()),
+    ]);
+
+/// Whether pasted text is LRC: at least two lines start with `[mm:ss…]`.
+bool looksLikeLrc(String text) =>
+    text.split('\n').where((l) => _stamp.matchAsPrefix(l.trim()) != null).length >= 2;
+
+// Lines a copy from a lyrics page or search result brings along.
+final _credit = RegExp(
+  r'^(sumber|source|penulis lagu|pencipta lagu|pencipta|songwriters?|writers?|lirik oleh|lyrics (provided|licensed|powered) by)\b',
+  caseSensitive: false,
+);
+
+/// The verses of copied lyrics: headings ("Lirik") and credits ("Sumber: …",
+/// "Penulis lagu: …") dropped, blank lines between verses kept (once).
+List<String> cleanPastedLyrics(String text) {
+  final rows = text.replaceAll('\r', '').split('\n').map((l) => l.trim()).toList();
+  if (rows.isNotEmpty && RegExp(r'^(lirik|lyrics)$', caseSensitive: false).hasMatch(rows.first)) rows.removeAt(0);
+  final out = <String>[];
+  for (final r in rows) {
+    if (_credit.hasMatch(r)) continue;
+    if (r.isEmpty && (out.isEmpty || out.last.isEmpty)) continue;
+    out.add(r);
+  }
+  while (out.isNotEmpty && out.last.isEmpty) {
+    out.removeLast();
+  }
+  return out;
+}
+
+/// Lines timed by tapping along: each tapped line starts where it was
+/// tapped, less a typical [reaction] delay; lines not reached are spread over
+/// the rest of a song of [length].
+List<LyricLine> timedFromTaps(
+  List<String> lines,
+  List<Duration> taps,
+  Duration length, {
+  Duration reaction = const Duration(milliseconds: 200),
+}) {
+  final out = <LyricLine>[];
+  for (var i = 0; i < taps.length && i < lines.length; i++) {
+    final t = taps[i] - reaction;
+    out.add(LyricLine(t.isNegative ? Duration.zero : t, lines[i]));
+  }
+  final rest = lines.skip(out.length).toList();
+  if (rest.isNotEmpty) {
+    final from = (out.isEmpty ? 0 : out.last.time.inMilliseconds + 2000);
+    var to = length.inMilliseconds - 3000;
+    if (to < from + rest.length * 1500) to = from + rest.length * 3000;
+    out.addAll(_spread(rest, from, to));
+  }
+  return out;
+}
+
+/// [rows] placed from [startMs] to [endMs], each given time in proportion to
+/// its length.
+List<LyricLine> _spread(List<String> rows, int startMs, int endMs) {
+  final weights = [for (final r in rows) r.length + 8];
+  final sum = weights.fold<int>(0, (a, w) => a + w);
+  final span = endMs - startMs;
+  var acc = 0;
+  final out = <LyricLine>[];
+  for (var i = 0; i < rows.length; i++) {
+    out.add(LyricLine(Duration(milliseconds: startMs + span * acc ~/ sum), rows[i]));
+    acc += weights[i];
+  }
+  return out;
+}
+
+/// A stretch of recognised speech, as a speech-to-text model returns it.
+class TranscriptSegment {
+  const TranscriptSegment(this.start, this.end, this.text);
+
+  final Duration start;
+  final Duration end;
+  final String text;
+}
+
+/// Recognisers write lines this long or longer as one sentence; lyrics read
+/// better split.
+const _maxLineLength = 48;
+
+final _bracketed = RegExp(r'\[[^\]]*\]|\((?:[^)]*\b(?:musik|music|instrumental)\b[^)]*)\)', caseSensitive: false);
+final _noiseOnly = RegExp(
+  r'^[\s\[\]()*♪♫#~.,!-]*(musik|music|instrumental|tepuk tangan|applause|suara musik)?[\s\[\]()*♪♫#~.,!-]*$',
+  caseSensitive: false,
+);
+
+// What Whisper tends to invent over instrumentals, learnt from video captions.
+const _madeUpParts = [
+  'telah menonton', 'sudah menonton', 'for watching', 'subtitle', 'amara.org', 'terjemahan oleh',
+  'diterjemahkan oleh', 'transcribed by', 'jangan lupa subscribe', 'like and subscribe',
+  'please subscribe', 'nantikan video', 'sampai jumpa di video',
+];
+const _madeUpWhole = {'terimakasih', 'thankyou', 'thanks', 'subscribe'};
+
+/// Lyric lines from a speech-to-text transcript of a song: drops what the
+/// recogniser makes up over music ("[Musik]", "Terima kasih telah
+/// menonton"), cuts lines stuck on repeat, splits long sentences and marks
+/// long silences as instrumental breaks.
+List<LyricLine> linesFromTranscript(List<TranscriptSegment> segments) {
+  final kept = <({Duration start, Duration end, String text})>[];
+  var repeats = 0;
+  for (final s in segments) {
+    final text = s.text.replaceAll(_bracketed, ' ').replaceAll(RegExp('[♪♫]'), ' ')
+        .replaceAll(RegExp(r'^\s*-\s*'), '').replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (text.isEmpty || _noiseOnly.hasMatch(text)) continue;
+    final lower = text.toLowerCase();
+    if (_madeUpWhole.contains(nameKey(text)) || _madeUpParts.any(lower.contains)) continue;
+    if (kept.isNotEmpty && nameKey(kept.last.text) == nameKey(text)) {
+      if (++repeats >= 2) {
+        // Still singing (or stuck), not a break: the time stays with that line.
+        final last = kept.removeLast();
+        kept.add((start: last.start, end: s.end, text: last.text));
+        continue;
+      }
+    } else {
+      repeats = 0;
+    }
+    kept.add((start: s.start, end: s.end, text: text));
+  }
+
+  final lines = <LyricLine>[];
+  for (var i = 0; i < kept.length; i++) {
+    final k = kept[i];
+    final parts = _splitLong(k.text);
+    final span = (k.end - k.start).inMilliseconds;
+    final total = parts.fold<int>(0, (a, p) => a + p.length);
+    var acc = 0;
+    for (final p in parts) {
+      lines.add(LyricLine(k.start + Duration(milliseconds: total == 0 ? 0 : span * acc ~/ total), p));
+      acc += p.length;
+    }
+    if (i + 1 < kept.length && kept[i + 1].start - k.end >= _minGap) lines.add(LyricLine(k.end, ''));
+  }
+  return _tidy(lines);
+}
+
+/// Splits at the punctuation (else the space) closest to the middle until
+/// every piece is short enough.
+List<String> _splitLong(String text) {
+  if (text.length <= _maxLineLength) return [text];
+  final mid = text.length ~/ 2;
+  int? at;
+  for (final m in RegExp(r'[,.;!?]\s').allMatches(text)) {
+    final p = m.start + 1;
+    if (p >= 12 && text.length - p >= 12 && (at == null || (p - mid).abs() < (at - mid).abs())) at = p;
+  }
+  if (at == null) {
+    for (var d = 0; d < mid; d++) {
+      if (text[mid - d] == ' ') {
+        at = mid - d;
+        break;
+      }
+      if (mid + d < text.length && text[mid + d] == ' ') {
+        at = mid + d;
+        break;
+      }
+    }
+  }
+  if (at == null || at <= 0) return [text];
+  return [..._splitLong(text.substring(0, at).trim()), ..._splitLong(text.substring(at).trim())];
+}
+
+final _ttmlP = RegExp(r'<p\b([^>]*)>(.*?)</p>', dotAll: true);
+final _ttmlBegin = RegExp(r'\bbegin="([^"]+)"');
+final _tag = RegExp(r'<[^>]+>');
+
+/// Parses TTML lyrics (Apple Music style, as BetterLyrics serves them): one
+/// `<p begin="…">` per line, words or syllables in `<span>`s.
+List<LyricLine> parseTtml(String ttml) {
+  final out = <LyricLine>[];
+  for (final m in _ttmlP.allMatches(ttml)) {
+    final begin = _ttmlBegin.firstMatch(m.group(1)!)?.group(1);
+    final time = begin == null ? null : _ttmlTime(begin);
+    if (time == null) continue;
+    final text = _unescapeXml(m.group(2)!.replaceAll(_tag, '')).replaceAll(RegExp(r'\s+'), ' ').trim();
+    out.add(LyricLine(time, text));
+  }
+  return _tidy(out);
+}
+
+/// "13.274", "4:02.000", "1:02:03.5" or "13.274s".
+Duration? _ttmlTime(String s) {
+  var secs = 0.0;
+  for (final part in s.replaceAll('s', '').split(':')) {
+    final v = double.tryParse(part);
+    if (v == null) return null;
+    secs = secs * 60 + v;
+  }
+  return Duration(milliseconds: (secs * 1000).round());
+}
+
+String _unescapeXml(String s) => s
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
+
+/// Sorts lines and keeps only instrumental breaks worth showing: none before
+/// the first sung line or at the end, and only gaps of [_minGap] or longer.
+List<LyricLine> _tidy(List<LyricLine> lines) {
+  final all = List.of(lines)..sort((a, b) => a.time.compareTo(b.time));
   final out = <LyricLine>[];
   for (var i = 0; i < all.length; i++) {
     final l = all[i];
@@ -159,11 +435,47 @@ String cleanTitle(String title, String artist) {
   // Video uploads are often titled "Artist - Song".
   final dash = t.indexOf(' - ');
   if (dash > 0) {
-    final left = t.substring(0, dash).toLowerCase().trim();
-    final a = primaryArtist(artist).toLowerCase();
-    if (a.isNotEmpty && (left.contains(a) || a.contains(left))) t = t.substring(dash + 3);
+    final left = nameKey(t.substring(0, dash));
+    final a = nameKey(primaryArtist(artist));
+    if (a.isNotEmpty && left.isNotEmpty && (left.contains(a) || a.contains(left))) t = t.substring(dash + 3);
   }
   t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return t.isEmpty ? title.trim() : t;
+}
+
+/// Lowercase letters and digits only: "NDX A.K.A." → "ndxaka".
+String nameKey(String s) => s.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+
+/// Whether two names are the same apart from case, spacing and punctuation.
+bool sameName(String a, String b) {
+  final x = nameKey(a), y = nameKey(b);
+  return x.isNotEmpty && x == y;
+}
+
+/// "NDX AKA - Lilakne Lungamu | HipHop Dangdut Version" → artist "NDX AKA",
+/// title "Lilakne Lungamu". Many uploads (lyric videos, re-uploads) are named
+/// like this by channels that are not the artist; null when the title has no
+/// such dash.
+({String artist, String title})? splitArtistTitle(String title) {
+  final head = title.split(' | ').first;
+  final m = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(head);
+  if (m == null) return null;
+  final artist = m.group(1)!.trim();
+  final song = coreTitle(m.group(2)!);
+  if (artist.isEmpty || song.isEmpty) return null;
+  return (artist: artist, title: song);
+}
+
+/// The bare song name: every bracketed part, "| …" tail and "feat. …" tail
+/// removed. Used to recognise the same song under different titles.
+String coreTitle(String title) {
+  final t = title
+      .split(' | ')
+      .first
+      .replaceAll(RegExp(r'\s*[(\[【][^)\]】]*[)\]】]'), '')
+      .replaceAll(_featTail, '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
   return t.isEmpty ? title.trim() : t;
 }
 

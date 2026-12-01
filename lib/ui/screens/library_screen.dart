@@ -7,6 +7,7 @@ import '../../data/library_repository.dart';
 import '../../providers.dart';
 import '../navigation.dart';
 import '../widgets/artwork.dart';
+import '../widgets/lyrics_backup.dart';
 import '../widgets/playlist_sheets.dart';
 import '../widgets/states.dart';
 import 'collection_screen.dart';
@@ -73,6 +74,31 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       tooltip: 'Buat playlist',
                       icon: const Icon(Icons.add_rounded, size: 28),
                       onPressed: _create,
+                    ),
+                    PopupMenuButton<String>(
+                      tooltip: 'Lainnya',
+                      color: AppColors.surfaceHigher,
+                      onSelected: (v) => v == 'export' ? exportLyrics(context, ref) : importLyrics(context, ref),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'export',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.upload_file_rounded),
+                            title: Text('Cadangkan lirik'),
+                            subtitle: Text('Simpan lirik buatanmu ke file'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'import',
+                          child: ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(Icons.download_rounded),
+                            title: Text('Pulihkan lirik'),
+                            subtitle: Text('Ambil lirik dari file cadangan'),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

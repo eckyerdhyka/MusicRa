@@ -15,6 +15,7 @@ import 'lyrics/lyrics_repository.dart';
 import 'player/audio_handler.dart';
 import 'providers.dart';
 import 'ui/shell.dart';
+import 'youtube/models.dart';
 import 'youtube/youtube_repository.dart';
 
 Future<void> main() async {
@@ -40,6 +41,8 @@ Future<void> main() async {
   final library = await LibraryRepository.open();
   final lyrics = LyricsRepository(
     youtube: youtube.lyrics,
+    searchSongs: (q) async =>
+        (await youtube.search(q, SearchFilter.songs)).items.map((i) => i.song).whereType<Song>().toList(),
     cacheDir: Directory('${(await getApplicationSupportDirectory()).path}/lyrics'),
   );
   final downloads = DownloadManager(youtube, library, lyrics: lyrics);

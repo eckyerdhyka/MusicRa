@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
 import '../youtube/models.dart';
+import 'sync_order.dart';
 
 class LocalPlaylist {
   const LocalPlaylist({
@@ -223,6 +224,31 @@ class LibraryRepository extends ChangeNotifier {
           pos++;
         }
       }
+    });
+    notifyListeners();
+    return added;
+  }
+
+  /// Brings an imported playlist up to date with its YouTube playlist: new
+  /// songs added where YouTube has them and the order following YouTube's
+  /// (see [mergeSyncOrder]). Nothing is removed. Returns how many songs are new.
+  Future<int> syncPlaylist(int playlistId, List<Song> remote) async {
+    var added = 0;
+    await _db.transaction((txn) async {
+      await saveSongs(remote, txn: txn);
+      final rows = await txn.query('playlist_songs',
+          columns: ['song_id'], where: 'playlist_id = ?', whereArgs: [playlistId], orderBy: 'position');
+      final merged = mergeSyncOrder(
+        [for (final r in rows) r['song_id'] as String],
+        [for (final s in remote) s.id],
+      );
+      added = merged.added;
+      await txn.delete('playlist_songs', where: 'playlist_id = ?', whereArgs: [playlistId]);
+      final batch = txn.batch();
+      for (var i = 0; i < merged.order.length; i++) {
+        batch.insert('playlist_songs', {'playlist_id': playlistId, 'song_id': merged.order[i], 'position': i});
+      }
+      await batch.commit(noResult: true);
     });
     notifyListeners();
     return added;

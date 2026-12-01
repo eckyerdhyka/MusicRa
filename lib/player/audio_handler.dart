@@ -4,11 +4,13 @@ import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../data/library_repository.dart';
 import '../youtube/models.dart';
+import '../youtube/stream_resolver.dart';
 import '../youtube/youtube_repository.dart';
 
 /// Owns playback. Runs inside audio_service's foreground service, so music
@@ -24,7 +26,29 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
 
   final YouTubeRepository _yt;
   final LibraryRepository _lib;
-  final AudioPlayer _player = AudioPlayer(useProxyForRequestHeaders: false);
+  final AudioPlayer _player = AudioPlayer(
+    useProxyForRequestHeaders: false,
+    audioLoadConfiguration: const AudioLoadConfiguration(androidLoadControl: wholeSongBuffer),
+  );
+
+  /// Download the whole song (up to 15 minutes ahead) as soon as it starts,
+  /// instead of just_audio's default 50 seconds.
+  ///
+  /// Stream URLs are tied to the phone's IP address. On mobile data in a
+  /// moving car the IP changes between cell towers; with a 50 s buffer the
+  /// rest of the song was still being fetched and the next request was
+  /// refused, so playback stopped mid-song. Audio is ~1 MB a minute, so a
+  /// whole song arrives in seconds and then needs no network at all. Played
+  /// audio is kept too, so seeking back works offline.
+  static const wholeSongBuffer = AndroidLoadControl(
+    minBufferDuration: Duration(minutes: 15),
+    maxBufferDuration: Duration(minutes: 15),
+    bufferForPlaybackDuration: Duration(milliseconds: 1500),
+    bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
+    targetBufferBytes: 48 * 1024 * 1024,
+    prioritizeTimeOverSizeThresholds: true,
+    backBufferDuration: Duration(minutes: 15),
+  );
 
   List<Song> _songs = [];
   List<Song>? _unshuffled;
@@ -46,14 +70,24 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
   int _retries = 0;
   Duration? _lastFailurePos;
   Timer? _retryTimer;
-  static const _maxRetries = 3;
 
-  /// Wait before the first automatic resume; doubles on each further attempt.
+  /// The stream keeps breaking although a fresh URL was obtained.
+  static const _maxStreamRetries = 3;
+
+  /// No connection to YouTube at all (a dead zone, a tunnel): keep waiting
+  /// about two minutes, like the YouTube app keeps buffering, before giving up.
+  static const _maxNetworkRetries = 10;
+
+  /// Wait before the first automatic resume; doubles on each further attempt,
+  /// up to 15 times this.
   @visibleForTesting
   Duration retryDelay = const Duration(seconds: 1);
 
   /// Pause was pressed while a song was still loading.
   bool _pauseAfterLoad = false;
+
+  /// Song whose play is already in the history (a resume does not count again).
+  String? _recordedId;
   bool _shuffle = false;
   AudioServiceRepeatMode _repeat = AudioServiceRepeatMode.none;
 
@@ -62,6 +96,10 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
 
   /// Where the current queue came from, e.g. a playlist name.
   final source = BehaviorSubject<String?>.seeded(null);
+
+  /// Which page the queue was started from (e.g. `local:3`, `liked`), so that
+  /// page's play button can show pause and toggle instead of restarting.
+  final sourceKey = BehaviorSubject<String?>.seeded(null);
 
   /// One-off messages for the UI (snackbars).
   final messages = PublishSubject<String>();
@@ -89,8 +127,9 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
 
   // ---- public API used by the UI ---------------------------------------------
 
-  /// Replaces the queue with [list] and starts at [index].
-  Future<void> playSongs(List<Song> list, {int index = 0, String? from, bool shuffle = false}) async {
+  /// Replaces the queue with [list] and starts at [index]. [from] names the
+  /// source for display, [key] identifies the page it was started from.
+  Future<void> playSongs(List<Song> list, {int index = 0, String? from, String? key, bool shuffle = false}) async {
     if (list.isEmpty) return;
     _queueGen++;
     _songs = List.of(list);
@@ -98,6 +137,7 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
     _shuffle = false;
     _index = shuffle ? Random().nextInt(list.length) : index.clamp(0, list.length - 1);
     source.add(from);
+    sourceKey.add(key);
     if (shuffle) _applyShuffle(true);
     _consecutiveErrors = 0;
     await _load(_index);
@@ -249,14 +289,28 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
       _pauseAfterLoad = false;
     }
     final song = _songs[i];
+    if (!retry) _recordedId = null;
     mediaItem.add(_toItem(song));
     _publishQueue();
     _resolving = true;
     _broadcast();
     try {
-      final src = await _sourceFor(song, refresh: retry);
+      var refreshed = retry;
+      var src = await _sourceFor(song, refresh: refreshed);
       if (token != _loadToken) return;
-      await _player.setAudioSource(src, initialPosition: at);
+      try {
+        await _player.setAudioSource(src, initialPosition: at);
+      } catch (_) {
+        // A URL fetched earlier (prefetched for this song, or cached) is
+        // refused once the phone's IP has changed. Get a fresh one before
+        // calling the song unplayable.
+        if (token != _loadToken || refreshed || !_isRemote(src)) rethrow;
+        refreshed = true;
+        _yt.streams.invalidate(song.id);
+        src = await _sourceFor(song, refresh: true);
+        if (token != _loadToken) return;
+        await _player.setAudioSource(src, initialPosition: at);
+      }
       if (token != _loadToken) return;
       _resolving = false;
       _failed = false;
@@ -267,7 +321,10 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
       } else {
         unawaited(_player.play());
       }
-      if (!retry) unawaited(_lib.recordPlay(song).catchError((_) {}));
+      if (_recordedId != song.id) {
+        _recordedId = song.id;
+        unawaited(_lib.recordPlay(song).catchError((_) {}));
+      }
       _prefetch(i + 1);
       if (autoplay && _repeat == AudioServiceRepeatMode.none && i >= _songs.length - 2) {
         unawaited(_appendRadio());
@@ -277,10 +334,12 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
       _errorHandledFor = token;
       _resolving = false;
       _yt.streams.invalidate(song.id);
-      if (retry) {
-        // Resuming mid-song (connection dropped, URL expired): keep the song
-        // and its position instead of skipping ahead.
-        await _onFailure(song, at ?? Duration.zero, wantPlay: !_pauseAfterLoad);
+      final offline = _isNetworkError(e);
+      if (retry || offline) {
+        // Resuming mid-song (connection dropped, URL expired), or starting a
+        // song while there is no connection: keep the song and its position
+        // and wait for the network instead of skipping through the queue.
+        await _onFailure(song, at ?? Duration.zero, wantPlay: !_pauseAfterLoad, network: offline);
         return;
       }
       messages.add('Tidak bisa memutar "${song.title}"');
@@ -298,6 +357,17 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
       }
     }
   }
+
+  static bool _isRemote(AudioSource s) => s is UriAudioSource && !s.uri.isScheme('file');
+
+  /// The failure says nothing about the song: YouTube could not be reached,
+  /// or turned the request away for now ("confirm you're not a bot").
+  static bool _isNetworkError(Object e) =>
+      (e is StreamUnavailableException && e.retryable) ||
+      e is SocketException ||
+      e is TimeoutException ||
+      e is HandshakeException ||
+      e is http.ClientException;
 
   Future<AudioSource> _sourceFor(Song song, {bool refresh = false}) async {
     final local = _lib.downloadPath(song.id);
@@ -326,10 +396,13 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
   /// that just_audio still reports as playing/buffering, which used to leave
   /// the song stuck with no way to start it again.
   ///
-  /// Streams are resumed from the same spot a few times with a growing pause
-  /// (1 s, 2 s, 4 s), then the player is paused so the play button can pick it
-  /// up later. A broken downloaded file is skipped instead.
-  Future<void> _onFailure(Song song, Duration at, {required bool wantPlay}) async {
+  /// Streams are resumed from the same spot with a growing pause (1, 2, 4, 8,
+  /// then every 15 s). While YouTube cannot be reached at all ([network]) that
+  /// goes on for about two minutes, enough for a tunnel or a dead zone; a
+  /// stream that keeps breaking although a fresh URL was obtained gets three
+  /// tries. Then the player is paused so the play button can pick it up
+  /// later. A broken downloaded file is skipped instead.
+  Future<void> _onFailure(Song song, Duration at, {required bool wantPlay, bool network = false}) async {
     _failed = true;
     _resumeAt = at;
     if (!wantPlay) {
@@ -355,11 +428,11 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
     if (last == null || (at - last).abs() > const Duration(seconds: 20)) _retries = 0;
     _lastFailurePos = at;
 
-    if (_retries < _maxRetries) {
+    if (_retries < (network ? _maxNetworkRetries : _maxStreamRetries)) {
       _retries++;
       final token = _loadToken;
       _retryTimer?.cancel();
-      _retryTimer = Timer(retryDelay * (1 << (_retries - 1)), () {
+      _retryTimer = Timer(retryDelay * min(1 << (_retries - 1), 15), () {
         if (token == _loadToken && _failed) _load(_index, at: at, retry: true);
       });
       _broadcast();

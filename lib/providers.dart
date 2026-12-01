@@ -2,11 +2,15 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:palette_generator/palette_generator.dart';
+import 'package:path_provider/path_provider.dart';
 
+import 'core/files.dart';
 import 'data/library_repository.dart';
 import 'download/download_manager.dart';
+import 'lyrics/audio_lyrics.dart';
 import 'lyrics/lyrics.dart';
 import 'lyrics/lyrics_repository.dart';
+import 'lyrics/whisper_recognizer.dart';
 import 'player/audio_handler.dart';
 import 'ui/widgets/artwork.dart';
 import 'youtube/models.dart';
@@ -19,11 +23,30 @@ final downloadsProvider = ChangeNotifierProvider<DownloadManager>((_) => throw U
 final audioHandlerProvider = Provider<MusicRaAudioHandler>((_) => throw UnimplementedError());
 final lyricsRepositoryProvider = Provider<LyricsRepository>((_) => throw UnimplementedError());
 
-/// Lyrics of a song; the repository remembers them, so this can be dropped
-/// when nobody is looking.
-final lyricsProvider = FutureProvider.autoDispose.family<Lyrics?, Song>(
-  (ref, song) => ref.watch(lyricsRepositoryProvider).lyricsFor(song),
+/// Every version of a song's lyrics found, best first (empty: none). The
+/// repository remembers them, so this can be dropped when nobody is looking.
+final lyricsProvider = FutureProvider.autoDispose.family<List<Lyrics>, Song>(
+  (ref, song) => ref.watch(lyricsRepositoryProvider).optionsFor(song),
 );
+
+final speechRecognizerProvider = Provider<SpeechRecognizer>((_) => WhisperRecognizer());
+
+/// System dialogs to save and open files (lyrics backups, LRC files).
+final filesProvider = Provider<FilePort>((_) => const PlatformFiles());
+
+/// Lyrics made from a song's own audio. Lives for the whole app, so the work
+/// goes on when the lyrics page is closed.
+final audioLyricsProvider = StateNotifierProvider<AudioLyricsController, AudioLyricsState>((ref) {
+  return AudioLyricsController(
+    recognizer: ref.watch(speechRecognizerProvider),
+    decoder: const PlatformAudioDecoder(),
+    youtube: ref.read(youtubeProvider),
+    library: ref.read(libraryProvider),
+    lyrics: ref.read(lyricsRepositoryProvider),
+    workDir: getTemporaryDirectory,
+    onDone: (song) => ref.invalidate(lyricsProvider(song)),
+  );
+});
 
 // ---- YouTube ------------------------------------------------------------------
 
@@ -95,6 +118,11 @@ final positionProvider = StreamProvider<Duration>(
 
 final playSourceProvider = StreamProvider<String?>(
   (ref) => ref.watch(audioHandlerProvider).source,
+);
+
+/// Page the queue was started from, see [MusicRaAudioHandler.sourceKey].
+final playSourceKeyProvider = StreamProvider<String?>(
+  (ref) => ref.watch(audioHandlerProvider).sourceKey,
 );
 
 /// Accent colour pulled from a cover, used for player and header gradients.

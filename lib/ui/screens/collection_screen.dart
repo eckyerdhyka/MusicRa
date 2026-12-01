@@ -144,9 +144,19 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
     }
   }
 
+  /// Identifies this page as the source of the queue it starts.
+  String get _playKey => switch (widget.source) {
+        RemoteCollection(:final id) => 'remote:${_normalizeId(id)}',
+        LocalPlaylistCollection(:final id) => 'local:$id',
+        LikedCollection() => 'liked',
+        DownloadsCollection() => 'downloads',
+      };
+
   void _play(_Data d, {int index = 0, bool shuffle = false}) {
     if (d.songs.isEmpty) return;
-    ref.read(audioHandlerProvider).playSongs(d.songs, index: index, from: d.title, shuffle: shuffle);
+    ref
+        .read(audioHandlerProvider)
+        .playSongs(d.songs, index: index, from: d.title, key: _playKey, shuffle: shuffle);
   }
 
   @override
@@ -196,7 +206,8 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
           },
           child: CustomScrollView(
             slivers: [
-              SliverToBoxAdapter(child: _Header(data: d, tint: tint, source: widget.source, onPlay: _play)),
+              SliverToBoxAdapter(
+                  child: _Header(data: d, tint: tint, source: widget.source, playKey: _playKey, onPlay: _play)),
               if (widget.source is DownloadsCollection) const SliverToBoxAdapter(child: _ActiveDownloads()),
               if (d.songs.isEmpty)
                 SliverToBoxAdapter(
@@ -245,11 +256,18 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
 }
 
 class _Header extends ConsumerWidget {
-  const _Header({required this.data, required this.tint, required this.source, required this.onPlay});
+  const _Header({
+    required this.data,
+    required this.tint,
+    required this.source,
+    required this.playKey,
+    required this.onPlay,
+  });
 
   final _Data data;
   final Color tint;
   final CollectionSource source;
+  final String playKey;
   final void Function(_Data d, {int index, bool shuffle}) onPlay;
 
   @override
@@ -317,7 +335,7 @@ class _Header extends ConsumerWidget {
                 onPressed: data.songs.isEmpty ? null : () => onPlay(data, shuffle: true),
               ),
               const SizedBox(width: 4),
-              _PlayButton(onTap: data.songs.isEmpty ? null : () => onPlay(data)),
+              _PlayButton(playKey: playKey, onStart: data.songs.isEmpty ? null : () => onPlay(data)),
             ],
           ),
         ],
@@ -326,23 +344,39 @@ class _Header extends ConsumerWidget {
   }
 }
 
-class _PlayButton extends StatelessWidget {
-  const _PlayButton({required this.onTap});
+/// Starts this page's songs; while they are the queue, shows pause and
+/// pauses/resumes them instead of starting over.
+class _PlayButton extends ConsumerWidget {
+  const _PlayButton({required this.playKey, required this.onStart});
 
-  final VoidCallback? onTap;
+  final String playKey;
+  final VoidCallback? onStart;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ours = ref.watch(playSourceKeyProvider).valueOrNull == playKey;
+    final playing = ref.watch(playbackStateProvider.select((s) => s.valueOrNull?.playing ?? false));
+    final VoidCallback? onTap = ours
+        ? () {
+            final handler = ref.read(audioHandlerProvider);
+            playing ? handler.pause() : handler.play();
+          }
+        : onStart;
     return Material(
+      key: const ValueKey('collection-play'),
       color: onTap == null ? AppColors.surfaceHigher : AppColors.primary,
       shape: const CircleBorder(),
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
-        child: const SizedBox(
+        child: SizedBox(
           width: 56,
           height: 56,
-          child: Icon(Icons.play_arrow_rounded, size: 34, color: AppColors.onPrimary),
+          child: Icon(
+            ours && playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            size: 34,
+            color: AppColors.onPrimary,
+          ),
         ),
       ),
     );
@@ -471,10 +505,12 @@ class _PlaylistMenuState extends ConsumerState<_PlaylistMenu> {
         snack('Playlist di YouTube kosong, privat, atau tidak tersedia.');
         return;
       }
-      final added = await lib.addToPlaylist(playlistId, page.songs);
+      // Follows YouTube's order, so new songs show where YouTube has them
+      // (often at the top) instead of piling up at the end.
+      final added = await lib.syncPlaylist(playlistId, page.songs);
       snack(added == 0
           ? 'Sudah paling baru • ${page.songs.length} lagu di YouTube'
-          : '$added lagu baru ditambahkan di akhir playlist');
+          : '$added lagu baru dari YouTube ditambahkan');
     } catch (e) {
       snack(describeError(e));
     } finally {

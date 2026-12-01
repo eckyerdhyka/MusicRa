@@ -108,6 +108,17 @@ class YtClient {
     osVersion: '18.2.22C152',
   );
 
+  /// YouTube Music Android app: its lyrics page comes with line timings.
+  static const androidMusic = YtClient(
+    name: 'ANDROID_MUSIC',
+    version: '7.21.50',
+    id: '21',
+    userAgent: 'com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 13) gzip',
+    osName: 'Android',
+    osVersion: '13',
+    androidSdkVersion: '33',
+  );
+
   /// Stream clients in the order Convx tries them.
   static const streamChain = [androidVr143, visionOs, ios, androidVr161];
 }

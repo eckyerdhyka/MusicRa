@@ -29,10 +29,16 @@ class AudioStream {
 }
 
 class StreamUnavailableException implements Exception {
-  StreamUnavailableException(this.videoId, this.reason);
+  StreamUnavailableException(this.videoId, this.reason, {this.retryable = false});
 
   final String videoId;
   final String reason;
+
+  /// Nothing said the song itself cannot be played: every attempt failed on
+  /// the network, on YouTube's "confirm you're not a bot" check or on a
+  /// rejected URL. Worth trying again shortly (the phone may be between cell
+  /// towers); a song YouTube marks unplayable is not.
+  final bool retryable;
 
   @override
   String toString() => 'Lagu tidak bisa diputar ($reason)';
@@ -56,6 +62,10 @@ class StreamResolver {
     if (!forceRefresh && cached != null && !cached.isExpired) return cached;
 
     String lastReason = 'tidak ada format audio';
+    // Some client was told the song itself cannot be played (removed,
+    // private, blocked here, age-gated). Network errors, the bot check and
+    // refused URLs come and go with the connection instead.
+    var definitive = false;
     final chain = [
       if (_preferred != null) _preferred!,
       ...YtClient.streamChain.where((c) => c != _preferred),
@@ -65,7 +75,9 @@ class StreamResolver {
         final json = await _tube.player(videoId, client);
         final status = digStr(json, ['playabilityStatus', 'status']);
         if (status != 'OK') {
-          lastReason = digStr(json, ['playabilityStatus', 'reason']) ?? status ?? lastReason;
+          final reason = digStr(json, ['playabilityStatus', 'reason']);
+          lastReason = reason ?? status ?? lastReason;
+          if (!isBotCheck(status, reason)) definitive = true;
           continue;
         }
         final expiresIn = int.tryParse(
@@ -79,6 +91,11 @@ class StreamResolver {
                 f['isDrc'] != true)
             .toList()
           ..sort((a, b) => ((b['bitrate'] as num?) ?? 0).compareTo((a['bitrate'] as num?) ?? 0));
+        if (formats.isEmpty) {
+          lastReason = 'tidak ada format audio';
+          definitive = true;
+          continue;
+        }
         for (final f in formats.take(2)) {
           final url = f['url'] as String;
           if (!await _tube.validateUrl(url, client.userAgent)) continue;
@@ -103,9 +120,14 @@ class StreamResolver {
     try {
       return _cache[videoId] = await _resolveWithExplode(videoId);
     } catch (e) {
-      throw StreamUnavailableException(videoId, lastReason);
+      throw StreamUnavailableException(videoId, lastReason, retryable: !definitive);
     }
   }
+
+  /// "Login untuk mengonfirmasi bahwa Anda bukan bot": YouTube distrusts the
+  /// current IP for a while (common on shared mobile-data addresses).
+  static bool isBotCheck(String? status, String? reason) =>
+      status == 'LOGIN_REQUIRED' && (reason ?? '').toLowerCase().contains('bot');
 
   Future<AudioStream> _resolveWithExplode(String videoId) async {
     final yt = _yt ??= yte.YoutubeExplode();

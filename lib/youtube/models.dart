@@ -154,6 +154,19 @@ class CollectionPage {
   final bool isAlbum;
 }
 
+/// Lyrics from YouTube Music's "Lirik" tab.
+class YouTubeLyrics {
+  const YouTubeLyrics({required this.text, this.source, this.timed});
+
+  final String text;
+
+  /// Credit such as "LyricFind".
+  final String? source;
+
+  /// (start in ms, line) pairs when YouTube Music has the lyrics timed.
+  final List<(int, String)>? timed;
+}
+
 enum SearchFilter {
   songs('EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D'),
   videos('EgWKAQIQAWoKEAkQChAFEAMQBA%3D%3D'),

@@ -24,6 +24,19 @@ subprojects {
     }
 }
 
+// Plugins that ask for an NDK or SDK that is not installed here (whisper_kit:
+// NDK 28, SDK 36) build with the ones that are, instead of failing.
+subprojects {
+    afterEvaluate { p ->
+        if (p.plugins.hasPlugin("com.android.library")) {
+            p.android {
+                ndkVersion = "27.0.12077973"
+                compileSdkVersion 35
+            }
+        }
+    }
+}
+
 rootProject.buildDir = "../build"
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
