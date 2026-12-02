@@ -9,6 +9,7 @@ import '../../lyrics/audio_lyrics.dart';
 import '../../lyrics/lyrics.dart';
 import '../../providers.dart';
 import '../../youtube/models.dart';
+import '../layout.dart';
 import '../widgets/states.dart';
 import 'paste_lyrics_screen.dart';
 
@@ -81,8 +82,14 @@ class LyricsScreen extends ConsumerWidget {
                 ],
               ),
             ),
-            Expanded(child: _LyricsBody(key: ValueKey(song.id), song: song)),
-            _Controls(duration: item.duration),
+            if (isTablet(context)) ...[
+              // Tablets: a readable column, controls of a comfortable width.
+              Expanded(child: MaxWidth(maxWidth: 820, child: _LyricsBody(key: ValueKey(song.id), song: song))),
+              MaxWidth(maxWidth: 720, child: _Controls(duration: item.duration)),
+            ] else ...[
+              Expanded(child: _LyricsBody(key: ValueKey(song.id), song: song)),
+              _Controls(duration: item.duration),
+            ],
           ],
         ),
       ),
@@ -315,7 +322,9 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
 
   Widget _buildLines(Lyrics l, List<Lyrics> options) {
     final t = Theme.of(context).textTheme;
-    final base = t.headlineSmall?.copyWith(fontSize: 24, fontWeight: FontWeight.w800, height: 1.3);
+    final tablet = isTablet(context);
+    final base =
+        t.headlineSmall?.copyWith(fontSize: tablet ? 32 : 24, fontWeight: FontWeight.w800, height: 1.3);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -401,7 +410,8 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
                 key: _keys[i],
                 padding: const EdgeInsets.symmetric(vertical: 3),
                 child: Text(l.lines[i].text,
-                    style: base?.copyWith(fontSize: 20, color: Colors.white.withOpacity(0.9))),
+                    style: base?.copyWith(
+                        fontSize: isTablet(context) ? 26 : 20, color: Colors.white.withOpacity(0.9))),
               ),
     ];
   }

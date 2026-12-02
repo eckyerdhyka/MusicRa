@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
 import '../../youtube/models.dart';
+import '../layout.dart';
 import '../navigation.dart';
 import 'search_results_screen.dart';
 
@@ -58,8 +59,9 @@ class SearchScreen extends StatelessWidget {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
             sliver: SliverGrid.builder(
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                // Tablets: more columns rather than two giant cards.
+                crossAxisCount: isTablet(context) ? (MediaQuery.sizeOf(context).width >= 1000 ? 5 : 4) : 2,
                 mainAxisSpacing: 12,
                 crossAxisSpacing: 12,
                 childAspectRatio: 1.75,

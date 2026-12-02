@@ -5,6 +5,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../providers.dart';
 import '../../youtube/models.dart';
+import '../layout.dart';
 import '../navigation.dart';
 import '../widgets/artwork.dart';
 import '../widgets/item_card.dart';
@@ -67,13 +68,15 @@ class HomeScreen extends ConsumerWidget {
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 sliver: SliverGrid.builder(
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    // Tablets: more, narrower tiles instead of two stretched ones.
+                    crossAxisCount: isTablet(context) ? (MediaQuery.sizeOf(context).width >= 1000 ? 4 : 3) : 2,
                     mainAxisSpacing: 8,
                     crossAxisSpacing: 8,
-                    mainAxisExtent: 56,
+                    mainAxisExtent: isTablet(context) ? 64 : 56,
                   ),
-                  itemCount: recent.length.clamp(0, 8),
+                  // Full rows only: 8 in two or four columns, 6 in three.
+                  itemCount: recent.length.clamp(0, isTablet(context) && MediaQuery.sizeOf(context).width < 1000 ? 6 : 8),
                   itemBuilder: (_, i) => _QuickTile(
                     song: recent[i],
                     onTap: () => ref
@@ -125,7 +128,7 @@ class _QuickTile extends ConsumerWidget {
         onLongPress: () => showSongMenu(context, song),
         child: Row(
           children: [
-            Artwork(src: songArt(song), size: 56, radius: 0),
+            Artwork(src: songArt(song), size: isTablet(context) ? 64 : 56, radius: 0),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -169,7 +172,7 @@ class _Section extends ConsumerWidget {
             _SongShelf(songs: songs, title: section.title)
           else
             SizedBox(
-              height: 248,
+              height: isTablet(context) ? 278 : 248,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -179,6 +182,7 @@ class _Section extends ConsumerWidget {
                   final item = section.items[i];
                   return ItemCard(
                     item: item,
+                    width: isTablet(context) ? 180 : 150,
                     onTap: () => openYtItem(context, ref, item, queue: songs, from: section.title),
                   );
                 },
@@ -201,12 +205,16 @@ class _SongShelf extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     const rows = 4;
     final columns = (songs.length / rows).ceil();
-    final width = MediaQuery.sizeOf(context).width * 0.86;
+    final tablet = isTablet(context);
+    final screen = MediaQuery.sizeOf(context).width;
+    // Tablets: two or three columns in view, scrolled freely.
+    final width = tablet ? ((screen - 120) / (screen >= 1000 ? 3 : 2)).clamp(300.0, 440.0) : screen * 0.86;
     return SizedBox(
       height: rows * 64.0,
       child: ListView.builder(
         scrollDirection: Axis.horizontal,
-        physics: const PageScrollPhysics(),
+        physics: tablet ? null : const PageScrollPhysics(),
+        padding: tablet ? const EdgeInsets.symmetric(horizontal: 8) : null,
         itemCount: columns,
         itemBuilder: (_, c) => SizedBox(
           width: width,

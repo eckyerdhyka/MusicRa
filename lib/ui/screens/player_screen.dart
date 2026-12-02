@@ -7,8 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../download/download_manager.dart';
+import '../../player/audio_handler.dart';
 import '../../providers.dart';
 import '../../youtube/models.dart';
+import '../layout.dart';
 import '../widgets/artwork.dart';
 import '../widgets/song_menu.dart';
 import 'lyrics_screen.dart';
@@ -32,6 +34,10 @@ class PlayerScreen extends ConsumerWidget {
     final t = Theme.of(context).textTheme;
     final size = MediaQuery.sizeOf(context);
     final artSize = min(size.width - 48, size.height * 0.42);
+
+    if (isTablet(context)) {
+      return _TabletPlayer(item: item, artSrc: artSrc, tint: tint, from: from, handler: handler);
+    }
 
     return Scaffold(
       backgroundColor: AppColors.bg,
@@ -144,6 +150,189 @@ class PlayerScreen extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The player on a tablet: cover and controls side by side when held
+/// sideways, a bigger cover with controls of a comfortable width upright.
+class _TabletPlayer extends StatelessWidget {
+  const _TabletPlayer({
+    required this.item,
+    required this.artSrc,
+    required this.tint,
+    required this.from,
+    required this.handler,
+  });
+
+  final MediaItem item;
+  final String? artSrc;
+  final Color? tint;
+  final String? from;
+  final MusicRaAudioHandler handler;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final size = MediaQuery.sizeOf(context);
+    final landscape = isTabletLandscape(context);
+
+    final header = Row(
+      children: [
+        IconButton(
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 34),
+          tooltip: 'Tutup',
+          onPressed: () => Navigator.pop(context),
+        ),
+        Expanded(
+          child: Column(
+            children: [
+              Text('MEMUTAR DARI', style: t.labelSmall?.copyWith(letterSpacing: 1.2, color: Colors.white70)),
+              Text(from ?? 'musicRa',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t.titleSmall?.copyWith(fontWeight: FontWeight.w800)),
+            ],
+          ),
+        ),
+        IconButton(
+          icon: const Icon(Icons.more_vert_rounded),
+          tooltip: 'Opsi',
+          onPressed: () {
+            final song = handler.currentSong;
+            if (song != null) showSongMenu(context, song);
+          },
+        ),
+      ],
+    );
+
+    final art = LayoutBuilder(
+      builder: (context, box) {
+        final side = min(box.maxWidth, box.maxHeight);
+        return Center(
+          child: Hero(
+            tag: 'now-playing-art',
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(10),
+                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 40, offset: Offset(0, 18))],
+              ),
+              child: Artwork(src: artSrc, size: side, radius: 10),
+            ),
+          ),
+        );
+      },
+    );
+
+    final details = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.title,
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: t.headlineSmall?.copyWith(fontSize: 28)),
+                  const SizedBox(height: 6),
+                  Text(item.artist ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: t.titleMedium?.copyWith(color: Colors.white70, fontWeight: FontWeight.w500)),
+                ],
+              ),
+            ),
+            _DownloadButton(item: item),
+            _LikeButton(songId: item.id),
+          ],
+        ),
+        const SizedBox(height: 22),
+        _SeekBar(duration: item.duration),
+        const SizedBox(height: 12),
+        const _Controls(),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            TextButton.icon(
+              style: TextButton.styleFrom(foregroundColor: Colors.white),
+              onPressed: () => openLyrics(context),
+              icon: const Icon(Icons.lyrics_outlined),
+              label: const Text('Lirik', style: TextStyle(fontWeight: FontWeight.w700)),
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: 'Antrean',
+              icon: const Icon(Icons.queue_music_rounded),
+              onPressed: () => showQueueSheet(context),
+            ),
+          ],
+        ),
+      ],
+    );
+
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      body: GestureDetector(
+        onVerticalDragEnd: (d) {
+          if ((d.primaryVelocity ?? 0) > 300) Navigator.pop(context);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 600),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                tint ?? AppColors.primaryDeep,
+                Color.lerp(tint ?? AppColors.primaryDeep, AppColors.bg, 0.7)!,
+                AppColors.bg,
+              ],
+              stops: const [0, 0.55, 1],
+            ),
+          ),
+          child: SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Column(
+                children: [
+                  header,
+                  Expanded(
+                    child: landscape
+                        ? Row(
+                            children: [
+                              Expanded(
+                                child: Padding(padding: const EdgeInsets.fromLTRB(16, 24, 32, 24), child: art),
+                              ),
+                              Expanded(
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 520),
+                                    child: details,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 28, horizontal: size.width * 0.08),
+                                  child: art,
+                                ),
+                              ),
+                              ConstrainedBox(constraints: const BoxConstraints(maxWidth: 600), child: details),
+                              const SizedBox(height: 12),
+                            ],
+                          ),
+                  ),
                 ],
               ),
             ),

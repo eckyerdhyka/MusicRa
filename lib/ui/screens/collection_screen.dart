@@ -6,6 +6,7 @@ import '../../core/theme.dart';
 import '../../download/download_manager.dart';
 import '../../providers.dart';
 import '../../youtube/models.dart';
+import '../layout.dart';
 import '../widgets/artwork.dart';
 import '../widgets/playlist_sheets.dart';
 import '../widgets/song_tile.dart';
@@ -168,7 +169,6 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
     final tint = d?.gradient?.first ??
         (coverSrc == null ? null : ref.watch(paletteProvider(coverSrc)).valueOrNull) ??
         AppColors.surfaceHigher;
-    final t = Theme.of(context).textTheme;
 
     return Scaffold(
       extendBodyBehindAppBar: true,
@@ -204,10 +204,59 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
             if (n.depth == 0) _scrolled.value = n.metrics.pixels;
             return false;
           },
+          child: isTabletLandscape(context)
+              ? _twoPanes(d, tint)
+              : CustomScrollView(
+                  slivers: [
+                    SliverToBoxAdapter(
+                        child: _Header(data: d, tint: tint, source: widget.source, playKey: _playKey, onPlay: _play)),
+                    ..._songSlivers(d),
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  /// Tablets held sideways: the header on the left, the songs beside it.
+  Widget _twoPanes(_Data d, Color tint) {
+    final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: 400,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color.lerp(tint, AppColors.bg, 0.6)!, AppColors.bg],
+              ),
+            ),
+            child: NotificationListener<ScrollNotification>(
+              onNotification: (_) => true, // the app bar follows the songs
+              child: SingleChildScrollView(
+                child: _Header(data: d, tint: tint, source: widget.source, playKey: _playKey, onPlay: _play),
+              ),
+            ),
+          ),
+        ),
+        Expanded(
           child: CustomScrollView(
             slivers: [
-              SliverToBoxAdapter(
-                  child: _Header(data: d, tint: tint, source: widget.source, playKey: _playKey, onPlay: _play)),
+              SliverToBoxAdapter(child: SizedBox(height: top)),
+              ..._songSlivers(d),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _songSlivers(_Data d) {
+    final t = Theme.of(context).textTheme;
+    return [
               if (widget.source is DownloadsCollection) const SliverToBoxAdapter(child: _ActiveDownloads()),
               if (d.songs.isEmpty)
                 SliverToBoxAdapter(
@@ -247,11 +296,7 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
                       : Text('${d.songs.length} lagu', style: t.bodySmall),
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
+    ];
   }
 }
 

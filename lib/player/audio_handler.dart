@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
@@ -20,8 +21,32 @@ import '../youtube/youtube_repository.dart';
 /// The queue is kept here (not in a just_audio playlist) so each song's
 /// stream URL is resolved right before it plays and never goes stale.
 class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
-  MusicRaAudioHandler(this._yt, this._lib) {
+  MusicRaAudioHandler(this._yt, this._lib, {Future<void> Function()? claimAudioFocus})
+      : _claimAudioFocus = claimAudioFocus ?? _reclaimAudioFocus {
     _init();
+  }
+
+  /// Asks Android for audio focus again before each song starts.
+  final Future<void> Function() _claimAudioFocus;
+
+  /// Releases and requests audio focus. Android car head units move their
+  /// speakers to another source when the app's audio output closes between
+  /// songs, and only give them back to an app that asks again; audio_session
+  /// asks once and answers later requests itself while it thinks it still
+  /// holds focus. Without this the first song played and every later one ran
+  /// silent (the clock moving), even after pause and play.
+  static Future<void> _reclaimAudioFocus() async {
+    final session = await AudioSession.instance;
+    await session.setActive(false);
+    await session.setActive(true);
+  }
+
+  Future<void> _claimFocusQuietly() async {
+    try {
+      await _claimAudioFocus();
+    } catch (_) {
+      // just_audio still asks on play; better that than no song at all.
+    }
   }
 
   final YouTubeRepository _yt;
@@ -208,6 +233,7 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
       _lastFailurePos = null;
       return _load(_index, at: _failed ? _resumeAt : _player.position, retry: true);
     }
+    await _claimFocusQuietly();
     return _player.play();
   }
 
@@ -319,6 +345,8 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
         await _player.pause();
         _broadcast();
       } else {
+        await _claimFocusQuietly();
+        if (token != _loadToken) return;
         unawaited(_player.play());
       }
       if (_recordedId != song.id) {

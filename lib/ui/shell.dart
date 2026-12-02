@@ -8,6 +8,7 @@ import '../core/theme.dart';
 import '../providers.dart';
 import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
+import 'layout.dart';
 import 'screens/search_screen.dart';
 import 'widgets/mini_player.dart';
 
@@ -67,24 +68,26 @@ class _RootShellState extends ConsumerState<RootShell> {
 
   @override
   Widget build(BuildContext context) {
+    final tabs = IndexedStack(
+      index: _tab,
+      children: [
+        for (var i = 0; i < 3; i++)
+          HeroControllerScope.none(
+            child: Navigator(
+              key: _navKeys[i],
+              onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => _roots[i]),
+            ),
+          ),
+      ],
+    );
+    if (isTablet(context)) return _tabletLayout(tabs);
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _handleBack();
       },
       child: Scaffold(
-        body: IndexedStack(
-          index: _tab,
-          children: [
-            for (var i = 0; i < 3; i++)
-              HeroControllerScope.none(
-                child: Navigator(
-                  key: _navKeys[i],
-                  onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => _roots[i]),
-                ),
-              ),
-          ],
-        ),
+        body: tabs,
         bottomNavigationBar: Container(
           decoration: const BoxDecoration(
             gradient: LinearGradient(
@@ -101,6 +104,60 @@ class _RootShellState extends ConsumerState<RootShell> {
               _NavBar(index: _tab, onSelect: _select),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+extension on _RootShellState {
+  /// Tablets: the tabs in a rail on the left, the mini player under the page.
+  Widget _tabletLayout(Widget tabs) {
+    final label = Theme.of(context).textTheme.labelMedium;
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBack();
+      },
+      child: Scaffold(
+        body: Row(
+          children: [
+            SafeArea(
+              right: false,
+              child: NavigationRail(
+                backgroundColor: Colors.black,
+                selectedIndex: _tab,
+                onDestinationSelected: _select,
+                labelType: NavigationRailLabelType.all,
+                groupAlignment: -0.9,
+                minWidth: 88,
+                indicatorColor: AppColors.surfaceHigher,
+                selectedIconTheme: const IconThemeData(color: AppColors.text, size: 28),
+                unselectedIconTheme: const IconThemeData(color: AppColors.textMuted, size: 28),
+                selectedLabelTextStyle: label?.copyWith(color: AppColors.text, fontWeight: FontWeight.w800),
+                unselectedLabelTextStyle: label?.copyWith(color: AppColors.textMuted, fontWeight: FontWeight.w600),
+                destinations: [
+                  for (final (icon, selected, label) in _NavBar._items)
+                    NavigationRailDestination(icon: Icon(icon), selectedIcon: Icon(selected), label: Text(label)),
+                ],
+              ),
+            ),
+            Expanded(
+              child: Column(
+                children: [
+                  Expanded(child: tabs),
+                  const SafeArea(
+                    top: false,
+                    left: false,
+                    child: Padding(
+                      padding: EdgeInsets.only(top: 6, bottom: 4),
+                      child: MiniPlayer(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

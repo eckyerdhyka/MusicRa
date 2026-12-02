@@ -5,6 +5,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/library_repository.dart';
 import '../../providers.dart';
+import '../layout.dart';
 import '../navigation.dart';
 import '../widgets/artwork.dart';
 import '../widgets/lyrics_backup.dart';
@@ -133,6 +134,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 ),
               ),
             ),
+            if (isTablet(context))
+              ..._tabletGrid(context, lib, playlists, pending, showPlaylists: showPlaylists, showDownloads: showDownloads)
+            else ...[
             if (showPlaylists)
               SliverToBoxAdapter(
                 child: _LibraryRow(
@@ -167,7 +171,108 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   if (list.isEmpty) SliverToBoxAdapter(child: _ImportCallout(onTap: _import)),
                 ],
               ),
+            ],
             const SliverToBoxAdapter(child: SizedBox(height: 24)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+extension on _LibraryScreenState {
+  /// Tablets: the same entries as cards in a grid, cover on top.
+  List<Widget> _tabletGrid(
+    BuildContext context,
+    LibraryRepository lib,
+    AsyncValue<List<LocalPlaylist>> playlists,
+    int pending, {
+    required bool showPlaylists,
+    required bool showDownloads,
+  }) {
+    final list = playlists.valueOrNull;
+    final cards = <Widget>[
+      if (showPlaylists)
+        _LibraryCard(
+          art: (size) => GradientIconArt(icon: Icons.favorite_rounded, colors: likedGradient, size: size),
+          title: 'Lagu yang Disukai',
+          subtitle: 'Playlist • ${lib.likedCount} lagu',
+          onTap: () => pushInTab(context, const CollectionScreen(source: LikedCollection())),
+        ),
+      if (showDownloads)
+        _LibraryCard(
+          art: (size) => GradientIconArt(icon: Icons.download_rounded, colors: downloadsGradient, size: size),
+          title: 'Diunduh',
+          subtitle: pending > 0
+              ? 'Mengunduh $pending lagu…'
+              : '${lib.downloadCount} lagu • ${formatBytes(lib.downloadedBytes)}',
+          subtitleColor: pending > 0 ? AppColors.primary : null,
+          onTap: () => pushInTab(context, const CollectionScreen(source: DownloadsCollection())),
+        ),
+      if (showPlaylists)
+        for (final p in list ?? const <LocalPlaylist>[])
+          _LibraryCard(
+            art: (size) => p.thumbnail != null
+                ? Artwork(src: p.thumbnail, size: size)
+                : MosaicArtwork(covers: p.covers, size: size),
+            title: p.name,
+            subtitle: ['${p.songCount} lagu', if (p.sourceId != null) 'dari YouTube'].join(' • '),
+            onTap: () => pushInTab(context, CollectionScreen(source: LocalPlaylistCollection(p.id))),
+          ),
+    ];
+    return [
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        sliver: SliverGrid.count(
+          crossAxisCount: MediaQuery.sizeOf(context).width >= 1000 ? 6 : 4,
+          mainAxisSpacing: 18,
+          crossAxisSpacing: 16,
+          childAspectRatio: 0.74,
+          children: cards,
+        ),
+      ),
+      if (showPlaylists && playlists.isLoading && list == null) const SliverToBoxAdapter(child: LoadingView()),
+      if (showPlaylists && playlists.hasError && list == null)
+        SliverToBoxAdapter(child: ErrorView(error: playlists.error!)),
+      if (showPlaylists && list != null && list.isEmpty)
+        SliverToBoxAdapter(child: MaxWidth(child: _ImportCallout(onTap: _import))),
+    ];
+  }
+}
+
+/// A library entry as a card (tablets).
+class _LibraryCard extends StatelessWidget {
+  const _LibraryCard({
+    required this.art,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.subtitleColor,
+  });
+
+  final Widget Function(double size) art;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final Color? subtitleColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: LayoutBuilder(
+        builder: (context, box) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(borderRadius: BorderRadius.circular(6), child: art(box.maxWidth)),
+            const SizedBox(height: 8),
+            Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: t.bodyLarge?.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 2),
+            Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: t.bodySmall?.copyWith(color: subtitleColor)),
           ],
         ),
       ),
