@@ -58,6 +58,46 @@ void main() {
     expect(handler.playbackState.value.playing, isTrue);
   }
 
+  group('a fresh native player per song, for Android car head units', () {
+    // On some head units only the first song of a native player is heard:
+    // after it, songs play silently (clock moving) until the app is closed,
+    // which is the only thing that makes a new player. So each song gets one.
+    test('every new song starts on a new native player, the old one released', () async {
+      lib.download(_a);
+      lib.download(_b);
+      await handler.playSongs([_a, _b]);
+      await settle();
+      final first = native.inits;
+
+      native.player.complete(); // on to B by itself
+      await settle();
+      expect(native.inits, first + 1);
+      expect(native.disposes, greaterThanOrEqualTo(1));
+      expectPlayingFile(_b);
+
+      await handler.skipToQueueItem(0); // a song picked from the list
+      await settle();
+      expect(native.inits, first + 2);
+      expectPlayingFile(_a);
+    });
+
+    test('the notification keeps showing "playing" while the next song loads', () async {
+      lib.download(_a);
+      lib.download(_b);
+      await handler.playSongs([_a, _b]);
+      await settle();
+      final seen = <bool>[];
+      final sub = handler.playbackState.listen((s) => seen.add(s.playing));
+      addTearDown(sub.cancel);
+
+      native.player.complete();
+      await settle();
+      // A dip to "paused" would let Android stop the music service.
+      expect(seen, isNotEmpty);
+      expect(seen, everyElement(isTrue));
+    });
+  });
+
   group('audio focus, for Android car head units', () {
     // A head unit moves its speakers away when the app's audio output closes
     // between songs and only hands them back to an app that asks again;
@@ -222,14 +262,21 @@ class _Native extends JustAudioPlatform {
     _player?.online = value;
   }
 
+  int inits = 0;
+  int disposes = 0;
+
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     // A new native player per activation, like just_audio on Android.
+    inits++;
     return _player = _Player(request.id)..online = _online;
   }
 
   @override
-  Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async => DisposePlayerResponse();
+  Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async {
+    disposes++;
+    return DisposePlayerResponse();
+  }
 
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(DisposeAllPlayersRequest request) async =>

@@ -69,8 +69,8 @@ void main() {
     yt.online = true;
     await settle(400);
     expect(handler.currentIndex, 0);
-    expect(platform.player.loads.last.songId, a.id);
-    expect(platform.player.loads.last.position, const Duration(seconds: 42));
+    expect(platform.loads.last.songId, a.id);
+    expect(platform.loads.last.position, const Duration(seconds: 42));
     expect(handler.playbackState.value.playing, isTrue);
   });
 
@@ -81,7 +81,7 @@ void main() {
     await settle();
 
     expect(handler.currentIndex, 1);
-    expect(platform.player.loads.last.songId, b.id);
+    expect(platform.loads.last.songId, b.id);
     expect(messages, isEmpty);
   });
 
@@ -94,7 +94,7 @@ void main() {
     yt.online = true;
     await settle(400);
     expect(handler.currentIndex, 1);
-    expect(platform.player.loads.last.songId, b.id);
+    expect(platform.loads.last.songId, b.id);
     expect(handler.playbackState.value.playing, isTrue);
     expect(messages.where((m) => m.contains('Tidak bisa memutar')), isEmpty);
   });
@@ -105,17 +105,17 @@ void main() {
     await settle();
 
     expect(handler.currentIndex, 2);
-    expect(platform.player.loads.last.songId, c.id);
+    expect(platform.loads.last.songId, c.id);
   });
 
   test('resumes the same song from where the stream died', () async {
-    expect(platform.player.loads.map((l) => l.songId), [a.id]);
+    expect(platform.loads.map((l) => l.songId), [a.id]);
 
     platform.player.dieAt(const Duration(seconds: 42));
     await settle(300);
 
     expect(handler.currentIndex, 0);
-    final resume = platform.player.loads.last;
+    final resume = platform.loads.last;
     expect(resume.songId, a.id);
     expect(resume.position, const Duration(seconds: 42));
     expect(handler.playbackState.value.playing, isTrue);
@@ -134,13 +134,13 @@ void main() {
     expect(messages.last, contains('Ketuk putar'));
 
     yt.online = true;
-    final loadsBefore = platform.player.loads.length;
+    final loadsBefore = platform.loads.length;
     await handler.play();
     await settle();
 
-    expect(platform.player.loads.length, loadsBefore + 1);
-    expect(platform.player.loads.last.songId, a.id);
-    expect(platform.player.loads.last.position, const Duration(seconds: 42));
+    expect(platform.loads.length, loadsBefore + 1);
+    expect(platform.loads.last.songId, a.id);
+    expect(platform.loads.last.position, const Duration(seconds: 42));
     expect(handler.currentIndex, 0);
     expect(handler.playbackState.value.playing, isTrue);
   });
@@ -148,17 +148,17 @@ void main() {
   test('a failure while paused waits for play instead of resuming on its own', () async {
     await handler.pause();
     await settle();
-    final loadsBefore = platform.player.loads.length;
+    final loadsBefore = platform.loads.length;
 
     platform.player.dieAt(const Duration(seconds: 10));
     await settle(300);
-    expect(platform.player.loads.length, loadsBefore);
+    expect(platform.loads.length, loadsBefore);
     expect(handler.playbackState.value.playing, isFalse);
 
     await handler.play();
     await settle();
-    expect(platform.player.loads.length, loadsBefore + 1);
-    expect(platform.player.loads.last.position, const Duration(seconds: 10));
+    expect(platform.loads.length, loadsBefore + 1);
+    expect(platform.loads.last.position, const Duration(seconds: 10));
   });
 }
 
@@ -216,12 +216,15 @@ class _FakeLibrary implements LibraryRepository {
 
 class _FakePlatform extends JustAudioPlatform {
   late _FakePlayer player;
+
+  /// Every load, across the native players (each song gets a new one).
+  final loads = <_Load>[];
   InitRequest? initRequest;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     initRequest = request;
-    return player = _FakePlayer(request.id);
+    return player = _FakePlayer(request.id, loads);
   }
 
   @override
@@ -238,11 +241,11 @@ typedef _Load = ({String songId, Duration position});
 /// Mimics just_audio's Android side: a native error is sent as a stream error
 /// and the last processing state (buffering) is left as it was.
 class _FakePlayer extends AudioPlayerPlatform {
-  _FakePlayer(super.id);
+  _FakePlayer(super.id, this.loads);
 
   final _events = StreamController<PlaybackEventMessage>.broadcast();
   final _data = StreamController<PlayerDataMessage>.broadcast();
-  final loads = <_Load>[];
+  final List<_Load> loads;
   var _state = ProcessingStateMessage.idle;
   var _position = Duration.zero;
 

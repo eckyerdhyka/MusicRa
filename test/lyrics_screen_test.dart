@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:musicra/data/library_repository.dart';
 import 'package:musicra/lyrics/audio_lyrics.dart';
 import 'package:musicra/lyrics/lyrics.dart';
@@ -34,7 +37,9 @@ void main() {
   late _FakeRecognizer recognizer;
   late _RecordingController making;
 
-  Future<void> pumpLyrics(WidgetTester tester, Lyrics? lyrics, {List<Lyrics>? options, bool modelReady = false}) async {
+  /// With [repo], the lyrics come from that repository instead of [lyrics].
+  Future<void> pumpLyrics(WidgetTester tester, Lyrics? lyrics,
+      {List<Lyrics>? options, bool modelReady = false, LyricsRepository? repo}) async {
     handler = _FakeHandler();
     position = StreamController<Duration>.broadcast();
     addTearDown(position.close);
@@ -49,7 +54,10 @@ void main() {
             const MediaItem(id: 'aaaaaaaaaaa', title: 'Lagu A', artist: 'Penyanyi', duration: Duration(seconds: 200)))),
         positionProvider.overrideWith((_) => position.stream),
         playbackStateProvider.overrideWith((_) => Stream.value(PlaybackState(playing: true))),
-        lyricsProvider.overrideWith((ref, song) async => options ?? [if (lyrics != null) lyrics]),
+        if (repo != null)
+          lyricsRepositoryProvider.overrideWithValue(repo)
+        else
+          lyricsProvider.overrideWith((ref, song) async => options ?? [if (lyrics != null) lyrics]),
       ],
       child: const MaterialApp(home: LyricsScreen()),
     ));
@@ -231,6 +239,58 @@ void main() {
     expect(find.text('Versi YouTube'), findsOneWidget);
     expect(find.text('Baris satu'), findsNothing);
     expect(find.text('Lirik dari YouTube Music · LyricFind'), findsOneWidget);
+  });
+
+  group('deleting lyrics', () {
+    testWidgets('your own lyrics can be deleted after a confirmation', (tester) async {
+      final repo = LyricsRepository(
+        client: MockClient((req) async => req.url.path == '/api/get'
+            ? http.Response(jsonEncode({'syncedLyrics': '[00:10.00] Dari LRCLIB', 'instrumental': false}), 200)
+            : http.Response('[]', 404)),
+      );
+      await tester.runAsync(() async {
+        await repo.optionsFor(_song);
+        await repo.saveOwn(_song, Lyrics.fromUserText('[00:05.00] Salah tempel\n[00:09.00] Baris kedua'));
+      });
+      await pumpLyrics(tester, null, repo: repo);
+      expect(find.text('Salah tempel'), findsOneWidget);
+
+      await tester.tap(find.text('Lirik dari ${Lyrics.userSource}'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus lirik ini'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hapus lirik ini?'), findsOneWidget);
+      await tester.tap(find.text('Hapus'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Salah tempel'), findsNothing);
+      expect(find.text('Dari LRCLIB'), findsOneWidget);
+      expect(find.text('Lirik dari LRCLIB'), findsOneWidget);
+      expect(find.text('Lirik dihapus'), findsOneWidget);
+    });
+
+    testWidgets('cancelling keeps them', (tester) async {
+      final repo = LyricsRepository(client: MockClient((_) async => http.Response('[]', 404)));
+      await tester.runAsync(() => repo.saveOwn(_song, Lyrics.fromUserText('[00:05.00] Tetap ada\n[00:09.00] Baris kedua')));
+      await pumpLyrics(tester, null, repo: repo);
+
+      await tester.tap(find.text('Lirik dari ${Lyrics.userSource}'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus lirik ini'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Batal'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tetap ada'), findsOneWidget);
+    });
+
+    testWidgets('not offered for lyrics found by a source', (tester) async {
+      await pumpLyrics(tester, _synced);
+      await tester.tap(find.text('Lirik dari LRCLIB'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tempel lirik'), findsOneWidget);
+      expect(find.text('Hapus lirik ini'), findsNothing);
+    });
   });
 }
 

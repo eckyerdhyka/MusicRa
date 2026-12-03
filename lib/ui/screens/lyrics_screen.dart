@@ -194,6 +194,33 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
     });
   }
 
+  /// Deletes lyrics made on the phone (a wrong paste, a poor recognition);
+  /// the versions found by the sources stay.
+  Future<void> _delete(Lyrics l) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus lirik ini?'),
+        content: Text('${l.fromAudio ? 'Lirik yang dibuat dari audio' : 'Lirik yang kamu tempel atau sinkronkan'} '
+            'untuk lagu ini dihapus dari HP. Lirik dari sumber lain tetap ada.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Hapus')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    await ref.read(lyricsRepositoryProvider).deleteOwn(widget.song, l);
+    if (!mounted) return;
+    ref.invalidate(lyricsProvider(widget.song));
+    setState(() {
+      _choice = 0;
+      _shown = null;
+    });
+    messenger.showSnackBar(const SnackBar(content: Text('Lirik dihapus')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final lyrics = ref.watch(lyricsProvider(widget.song));
@@ -274,6 +301,7 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
     final t = Theme.of(context).textTheme;
     const fromAudio = -1;
     const paste = -2;
+    const delete = -3;
     return PopupMenuButton<int>(
       tooltip: 'Pilih sumber lirik',
       color: AppColors.surfaceHigher,
@@ -281,6 +309,7 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
       onSelected: (i) => switch (i) {
         fromAudio => _makeFromAudio(),
         paste => _paste(),
+        delete => _delete(l),
         _ => setState(() => _choice = i),
       },
       itemBuilder: (_) => [
@@ -302,6 +331,16 @@ class _LyricsBodyState extends ConsumerState<_LyricsBody> {
             Flexible(child: Text('Buat lirik dari audio', overflow: TextOverflow.ellipsis)),
           ]),
         ),
+        // Only versions made on the phone; found ones would just come back.
+        if (l.fromUser || l.fromAudio)
+          const PopupMenuItem(
+            value: delete,
+            child: Row(children: [
+              Icon(Icons.delete_outline_rounded, size: 20),
+              SizedBox(width: 10),
+              Flexible(child: Text('Hapus lirik ini', overflow: TextOverflow.ellipsis)),
+            ]),
+          ),
       ],
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),

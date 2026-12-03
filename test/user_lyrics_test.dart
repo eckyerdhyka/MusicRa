@@ -109,5 +109,63 @@ void main() {
       expect(again.first.fromUser, isTrue);
       expect(again.first.lines.first.text, 'Punyaku');
     });
+
+    test('can be deleted, the found versions stay, also after a restart', () async {
+      final dir = await Directory.systemTemp.createTemp('user_lyrics_test');
+      addTearDown(() => dir.delete(recursive: true));
+      final r = repo(cacheDir: dir);
+      await r.optionsFor(song);
+      await r.saveOwn(song, Lyrics.fromUserText('Salah tempel', length: const Duration(minutes: 3)));
+
+      await r.deleteOwn(song, (await r.optionsFor(song)).first);
+
+      expect((await r.optionsFor(song)).map((o) => o.source), ['LRCLIB']);
+      expect((await repo(cacheDir: dir).optionsFor(song)).map((o) => o.source), ['LRCLIB']);
+    });
+
+    test('deleting lyrics made from the audio keeps yours', () async {
+      final r = repo();
+      await r.saveOwn(song, const Lyrics(
+        synced: true,
+        fromAudio: true,
+        source: 'Dari audio (AI)',
+        lines: [LyricLine(Duration(seconds: 3), 'Kata yang salah')],
+      ));
+      await r.saveOwn(song, Lyrics.fromUserText('[00:01.00] Punyaku'));
+
+      await r.deleteOwn(song, (await r.optionsFor(song)).firstWhere((o) => o.fromAudio));
+
+      final left = await r.optionsFor(song);
+      expect(left.map((o) => o.source), [Lyrics.userSource]);
+    });
+
+    test('with nothing else left, the sources are asked again', () async {
+      final dir = await Directory.systemTemp.createTemp('user_lyrics_test');
+      addTearDown(() => dir.delete(recursive: true));
+      var asked = 0;
+      LyricsRepository counting() => LyricsRepository(
+            cacheDir: dir,
+            client: MockClient((_) async {
+              asked++;
+              return http.Response('[]', 404);
+            }),
+          );
+      final r = counting();
+      await r.saveOwn(song, Lyrics.fromUserText('[00:01.00] Satu-satunya'));
+      await r.deleteOwn(song, (await r.optionsFor(song)).single);
+      expect(asked, 0);
+
+      expect(await r.optionsFor(song), isEmpty);
+      expect(asked, greaterThan(0));
+      // Nothing of yours comes back from the phone's storage either.
+      expect(await counting().optionsFor(song), isEmpty);
+    });
+
+    test('lyrics found by a source cannot be deleted', () async {
+      final r = repo();
+      final found = await r.optionsFor(song);
+      await r.deleteOwn(song, found.single);
+      expect((await r.optionsFor(song)).map((o) => o.source), ['LRCLIB']);
+    });
   });
 }

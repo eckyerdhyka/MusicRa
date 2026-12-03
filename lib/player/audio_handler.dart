@@ -111,6 +111,9 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
   /// Pause was pressed while a song was still loading.
   bool _pauseAfterLoad = false;
 
+  /// Music was playing when the current load began (see [_broadcast]).
+  bool _keepPlaying = false;
+
   /// Song whose play is already in the history (a resume does not count again).
   String? _recordedId;
   bool _shuffle = false;
@@ -225,6 +228,8 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_resolving) {
       // The song being loaded starts on its own once ready.
       _pauseAfterLoad = false;
+      _keepPlaying = true;
+      _broadcast();
       return;
     }
     if (currentSong != null && (_failed || _player.processingState == ProcessingState.idle)) {
@@ -318,11 +323,20 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
     if (!retry) _recordedId = null;
     mediaItem.add(_toItem(song));
     _publishQueue();
+    // What the notification shows while loading: still playing if music was
+    // playing (a later skip during this load keeps the first answer).
+    if (!_resolving) _keepPlaying = _player.playing;
     _resolving = true;
     _broadcast();
     try {
       var refreshed = retry;
       var src = await _sourceFor(song, refresh: refreshed);
+      if (token != _loadToken) return;
+      // Every song on a new native player: stop() releases the current one
+      // and the load below creates another. On some Android car head units
+      // only the first song of a native player is heard; later ones played
+      // silently (clock moving) until the app was closed.
+      await _player.stop();
       if (token != _loadToken) return;
       try {
         await _player.setAudioSource(src, initialPosition: at);
@@ -338,15 +352,18 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
         await _player.setAudioSource(src, initialPosition: at);
       }
       if (token != _loadToken) return;
-      _resolving = false;
       _failed = false;
       if (_pauseAfterLoad) {
         _pauseAfterLoad = false;
+        _resolving = false;
         await _player.pause();
         _broadcast();
       } else {
         await _claimFocusQuietly();
         if (token != _loadToken) return;
+        // Still "loading" until here, so nothing reports the stopped player
+        // as paused in between; play() turns it to playing at once.
+        _resolving = false;
         unawaited(_player.play());
       }
       if (_recordedId != song.id) {
@@ -549,7 +566,10 @@ class MusicRaAudioHandler extends BaseAudioHandler with SeekHandler {
   void _publishQueue() => queue.add(_songs.map(_toItem).toList());
 
   void _broadcast() {
-    final playing = _player.playing;
+    // While a song loads the native player is stopped; report what the user
+    // hears next instead, so the service is not taken for paused and shut
+    // down between songs.
+    final playing = _resolving ? _keepPlaying && !_pauseAfterLoad : _player.playing;
     final state = _resolving || (_retryTimer?.isActive ?? false)
         ? AudioProcessingState.loading
         : _failed

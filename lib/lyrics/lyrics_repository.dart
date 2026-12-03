@@ -120,6 +120,23 @@ class LyricsRepository {
     await _writeCache(song, options, at: lookUpOthers ? DateTime(1970) : null);
   }
 
+  /// Deletes a version made on the phone (a wrong paste, a poor recognition);
+  /// the other versions stay. Lyrics found by a source are not deleted. When
+  /// no found version is left, the sources are asked again next time.
+  Future<void> deleteOwn(Song song, Lyrics own) async {
+    if (!own.fromUser && !own.fromAudio) return;
+    bool sameKind(Lyrics o) => (o.fromUser && own.fromUser) || (o.fromAudio && own.fromAudio);
+    final current = _memory[song.id] ?? (await _readCache(song.id))?.options ?? const <Lyrics>[];
+    final options = current.where((o) => !sameKind(o)).toList();
+    final found = options.any((o) => !o.fromUser && !o.fromAudio);
+    if (options.isEmpty) {
+      _memory.remove(song.id);
+    } else {
+      _memory[song.id] = options;
+    }
+    await _writeCache(song, options, at: found ? null : DateTime(1970));
+  }
+
   Future<({List<Lyrics> options, bool complete})> _fetch(Song song) async {
     final artist = song.artist.replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '').trim();
     final primary = primaryArtist(artist);
